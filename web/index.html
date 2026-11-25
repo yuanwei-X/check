@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="根据 YGO .ydk 的卡片构成判定卡组类型">
+  <title>卡组判定器 · Deck Type Classifier</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 44 44" aria-hidden="true">
+          <rect x="7" y="9" width="30" height="26" rx="7" fill="none" stroke="currentColor" stroke-width="2.2" opacity=".45"/>
+          <path d="M13 16h18M13 22h12M13 28h7" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+          <circle cx="32" cy="29" r="7" fill="#0a1120" stroke="currentColor" stroke-width="2.2"/>
+          <path d="m29.3 29 1.8 1.8 3.4-3.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <div class="brand-text">
+          <h1>卡组判定器</h1>
+          <p>YDK 卡片构成 · 卡组类型识别</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <span id="server-pill" class="pill pill-wait"><i></i><span>连接服务器…</span></span>
+        <button id="upload-btn" class="btn btn-primary" type="button">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 14V3m0 0L5.8 7.2M10 3l4.2 4.2M3 13.5V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          导入 .ydk
+        </button>
+        <input id="file-input" type="file" accept=".ydk,text/plain" multiple hidden>
+      </div>
+    </header>
+
+    <div id="fatal" class="fatal hidden" role="alert"></div>
+
+    <main class="workspace">
+      <aside class="sidebar">
+        <div class="side-head">
+          <h2>卡组库</h2>
+          <span id="deck-count" class="muted">—</span>
+        </div>
+        <label class="search">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m13.2 13.2 3.6 3.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <input id="deck-search" type="search" placeholder="搜索卡组名或路径…" autocomplete="off">
+        </label>
+        <div class="side-tabs" id="source-tabs" role="tablist" aria-label="卡组来源">
+          <button class="active" data-source="all" type="button">全部</button>
+          <button data-source="server" type="button">服务器</button>
+          <button data-source="upload" type="button">本地</button>
+        </div>
+        <div id="deck-list" class="deck-list" role="listbox" aria-label="卡组列表"></div>
+        <div class="side-foot">
+          <span class="live-dot" id="db-dot"></span>
+          <span id="db-note">正在载入卡池…</span>
+        </div>
+      </aside>
+
+      <section class="main-panel" id="main-panel">
+        <div id="empty-state" class="empty-state">
+          <div class="empty-art" aria-hidden="true">
+            <svg viewBox="0 0 120 120">
+              <rect x="25" y="24" width="70" height="72" rx="16" fill="none" stroke="currentColor" stroke-width="1.6" opacity=".28"/>
+              <path d="M38 43h44M38 58h30M38 73h18" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" opacity=".55"/>
+              <circle cx="83" cy="78" r="19" fill="#0c1424" stroke="currentColor" stroke-width="1.8" opacity=".8"/>
+              <path d="m74.5 78 5.5 5.5 11-11.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity=".85"/>
+            </svg>
+          </div>
+          <h2>选择一副卡组开始判定</h2>
+          <p>从左侧卡组库选择，或导入本地 <code>.ydk</code> 文件。判定完全基于卡组内的卡片字段与效果文本，不读取文件名。</p>
+          <button id="empty-upload" class="btn btn-primary" type="button">导入 .ydk 文件</button>
+        </div>
+
+        <div id="deck-view" class="deck-view hidden" aria-live="polite">
+          <div class="deck-header">
+            <div class="deck-heading">
+              <div class="eyebrow">
+                <span id="deck-source" class="badge">服务器卡组</span>
+                <span id="deck-path" class="path"></span>
+              </div>
+              <h2 id="deck-title">—</h2>
+              <div class="deck-meta" id="deck-meta">—</div>
+            </div>
+            <div class="header-actions">
+              <button id="export-btn" class="btn btn-ghost" type="button" title="导出当前判定结果">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v8m0 0 3-3m-3 3L7 8M4 14.5V16a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-1.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                导出 JSON
+              </button>
+            </div>
+          </div>
+
+          <section class="verdict panel">
+            <div class="verdict-main">
+              <div class="eyebrow verdict-eyebrow">
+                <span class="badge verdict-badge">判定结果</span>
+                <span id="verdict-note" class="path">仅依据卡片构成</span>
+              </div>
+              <div id="verdict-label" class="verdict-label">—</div>
+              <div id="verdict-type" class="verdict-type">—</div>
+              <p id="verdict-desc" class="verdict-desc">正在分析卡组中的字段与效果文本…</p>
+              <div id="verdict-tags" class="verdict-tags"></div>
+            </div>
+            <div class="verdict-side">
+              <div class="control-block">
+                <span class="control-label">计数口径</span>
+                <div class="segmented" id="metric-toggle" role="group" aria-label="计数口径">
+                  <button class="active" data-metric="copies" type="button">张数</button>
+                  <button data-metric="cards" type="button">种类</button>
+                </div>
+              </div>
+              <div class="control-block">
+                <div class="threshold">
+                  <label for="threshold">判定阈值 <b id="threshold-value">5</b> <span id="threshold-unit">张</span></label>
+                  <input id="threshold" type="range" min="5" max="10" step="1" value="5">
+                </div>
+                <p class="control-hint">同一系列达到该数量即视为合格系列；存在子字段关系时只保留数量更多的一个。</p>
+              </div>
+              <button id="reclassify-btn" class="btn btn-ghost btn-block" type="button">重新判定</button>
+            </div>
+          </section>
+
+          <div id="combined-banner" class="banner hidden">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5 18 17H2L10 2.5Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M10 7.5v4.2M10 14.4v.1" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            <div><strong id="combined-title">组合卡组</strong><span id="combined-text"></span></div>
+          </div>
+
+          <div class="stat-grid">
+            <div class="stat">
+              <span class="stat-label">总张数</span>
+              <strong id="stat-copies">—</strong>
+              <small>主卡组 + 额外 + 副卡组</small>
+            </div>
+            <div class="stat">
+              <span class="stat-label">不同卡片</span>
+              <strong id="stat-cards">—</strong>
+              <small id="stat-missing">—</small>
+            </div>
+            <div class="stat">
+              <span class="stat-label">主判定系列</span>
+              <strong id="stat-series">—</strong>
+              <small id="stat-series-note">达到当前阈值</small>
+            </div>
+            <div class="stat">
+              <span class="stat-label">主判定</span>
+              <strong id="stat-primary" class="stat-deck-label">—</strong>
+              <small id="stat-primary-note">按数量排序</small>
+            </div>
+          </div>
+
+          <div class="analysis-grid">
+            <div class="panel rule-panel">
+              <div class="panel-head">
+                <div>
+                  <h3>判定规则</h3>
+                  <p class="panel-sub">基于卡片字段与效果文本的自动归类</p>
+                </div>
+                <span class="panel-hint">v2</span>
+              </div>
+              <ol class="rule-list">
+                <li><b>只看卡组内容</b><span>不读取 .ydk 文件名；卡组名仅用于显示。</span></li>
+                <li><b>系列来源</b><span>卡的 <code>setcode</code> 字段，或效果文本中「…」/『…』提到的同名卡。</span></li>
+                <li><b>达到阈值</b><span>同一系列达到阈值（5–10）即合格；按张数或种类计数。</span></li>
+                <li><b>子字段归并</b><span>名称互相包含的系列视为子字段，只保留数量更多的一个。</span></li>
+                <li><b>组合命名</b><span>其余合格系列用空格连接，例如「幻影骑士团 彼岸」。</span></li>
+              </ol>
+            </div>
+
+            <div class="panel winners-panel">
+              <div class="panel-head">
+                <div>
+                  <h3>判定构成</h3>
+                  <p class="panel-sub" id="winners-sub">合格系列按数量排序</p>
+                </div>
+                <span class="panel-hint" id="winners-count">—</span>
+              </div>
+              <div id="winners-list" class="winners-list"></div>
+            </div>
+          </div>
+
+          <div class="panel series-panel">
+            <div class="panel-head series-head">
+              <div>
+                <h3>系列证据</h3>
+                <p class="panel-sub">同一字段，或效果文本中互相提及同名卡；达到阈值的会标记为合格</p>
+              </div>
+              <span class="panel-hint" id="series-count-label">—</span>
+            </div>
+            <div id="series-list" class="series-list"></div>
+          </div>
+
+          <div class="panel cards-panel">
+            <div class="panel-head cards-head">
+              <div>
+                <h3>卡片明细</h3>
+                <p class="panel-sub" id="cards-sub">—</p>
+              </div>
+              <div class="card-tools">
+                <label class="search search-small">
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m13.2 13.2 3.6 3.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                  <input id="card-search" type="search" placeholder="搜索卡名 / 密码…" autocomplete="off">
+                </label>
+                <div class="segmented" id="card-filter" role="group" aria-label="卡片筛选">
+                  <button class="active" data-filter="all" type="button">全部</button>
+                  <button data-filter="series" type="button">系列</button>
+                  <button data-filter="other" type="button">其他</button>
+                </div>
+              </div>
+            </div>
+            <div id="filter-chip" class="filter-chip hidden">
+              <span>正在筛选：<b id="filter-chip-name"></b></span>
+              <button id="clear-filter" type="button" aria-label="清除筛选">清除 ×</button>
+            </div>
+            <div class="table-wrap">
+              <table class="card-table">
+                <thead>
+                  <tr>
+                    <th class="col-count">张数</th>
+                    <th class="col-name">卡片</th>
+                    <th class="col-series">系列归属</th>
+                    <th class="col-effect">效果 / 文本</th>
+                    <th class="col-expand"><span class="sr-only">展开</span></th>
+                  </tr>
+                </thead>
+                <tbody id="card-body"></tbody>
+              </table>
+            </div>
+            <div id="card-empty" class="table-empty hidden">没有符合条件的卡片。</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="drop-overlay" class="drop-overlay hidden">
+    <div class="drop-box">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 14V3m0 0L5.8 7.2M10 3l4.2 4.2M3 13.5V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <strong>松开以导入 .ydk</strong>
+      <span>支持一次导入多个卡组文件</span>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
