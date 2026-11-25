@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Rust / WASM build outputs
+core/target/
+srvpro3-adapter/target/
+
+# Local card data and extracted caches (not source)
+data/
+
+# Browser/test artifacts
+_chrome-prof/
+_chrome-debug/
+_*.png
+_compare_report.json
+
+# OS/editor
+.DS_Store
+Thumbs.db
+*.log
+node_modules/
