@@ -1,0 +1,64 @@
+name: Build WASM
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Add wasm32 target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Build main classifier WASM
+        working-directory: core
+        run: |
+          cargo build --release --locked --target wasm32-unknown-unknown
+          cp target/wasm32-unknown-unknown/release/deck_pie_core.wasm ../web/card-pie-core.wasm
+
+      # setnames.rs and mentions.rs are generated locally from cards.cdb and
+      # committed. The workflow does not run gen_mentions.py because the card
+      # database and DIY data are not part of this repository.
+      - name: Build srvpro3 adapter WASM
+        working-directory: srvpro3-adapter
+        run: |
+          cargo build --release --locked --target wasm32-unknown-unknown
+          cp target/wasm32-unknown-unknown/release/srvpro3_adapter.wasm ./srvpro3-adapter.wasm
+
+      - name: Check Python syntax
+        run: python -m py_compile server.py srvpro3-adapter/gen_mentions.py
+
+      - name: Test main classifier WASM
+        run: node test_wasm.mjs
+
+      - name: Test srvpro3 adapter ABI
+        run: node srvpro3-adapter/_adapter_test.mjs
+
+      - name: Upload WASM artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-build
+          path: |
+            web/card-pie-core.wasm
+            srvpro3-adapter/srvpro3-adapter.wasm
+          if-no-files-found: error
