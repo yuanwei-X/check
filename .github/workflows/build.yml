@@ -63,16 +63,28 @@ jobs:
             srvpro3-adapter/srvpro3-adapter.wasm
           if-no-files-found: error
 
-      - name: Publish srvpro3 adapter to release-latest
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Move release-latest tag
+        if: github.event_name != 'pull_request'
+        run: |
+          git tag -f release-latest "$GITHUB_SHA"
+          git push origin refs/tags/release-latest --force
+
+      - name: Delete old release-latest release
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view release-latest >/dev/null 2>&1; then
-            gh release upload release-latest srvpro3-adapter/srvpro3-adapter.wasm --clobber
-          else
-            gh release create release-latest srvpro3-adapter/srvpro3-adapter.wasm \
-              --title "release-latest" \
-              --notes "Automated srvpro3 adapter WASM build from commit ${GITHUB_SHA}." \
-              --target "${GITHUB_SHA}"
-          fi
+          gh release delete release-latest --yes --cleanup-tag=false || true
+
+      - name: Publish release-latest
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: release-latest
+          target_commitish: ${{ github.sha }}
+          name: release-latest
+          body: "Automated srvpro3 adapter WASM build from commit ${{ github.sha }}."
+          files: srvpro3-adapter/srvpro3-adapter.wasm
+          fail_on_unmatched_files: true
+          make_latest: true
+          overwrite_files: true
