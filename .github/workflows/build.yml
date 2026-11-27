@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -62,3 +62,17 @@ jobs:
             web/card-pie-core.wasm
             srvpro3-adapter/srvpro3-adapter.wasm
           if-no-files-found: error
+
+      - name: Publish srvpro3 adapter to release-latest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view release-latest >/dev/null 2>&1; then
+            gh release upload release-latest srvpro3-adapter/srvpro3-adapter.wasm --clobber
+          else
+            gh release create release-latest srvpro3-adapter/srvpro3-adapter.wasm \
+              --title "release-latest" \
+              --notes "Automated srvpro3 adapter WASM build from commit ${GITHUB_SHA}." \
+              --target "${GITHUB_SHA}"
+          fi
