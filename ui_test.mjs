@@ -84,9 +84,9 @@ check('initial card rows', (await evaluate(`document.querySelectorAll('#card-bod
 
 await evaluate(`(() => { const el = document.querySelector('#threshold'); el.value = '10'; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
 await waitFor(`document.querySelector('#threshold-value').textContent === '10'`, 'threshold 10');
-await waitFor(`document.querySelector('#verdict-label').textContent === '幻影骑士团'`, 'label at threshold 10');
+await waitFor(`document.querySelector('#verdict-label').textContent === '幻影骑士团 暗属性均'`, 'label at threshold 10');
 check('threshold 10 label', true, await evaluate(`document.querySelector('#verdict-label').textContent`));
-check('threshold 10 series', (await evaluate(`document.querySelector('#stat-series').textContent`)) === '1');
+check('threshold 10 series', (await evaluate(`document.querySelector('#stat-series').textContent`)) === '2');
 
 await evaluate(`(() => { const el = document.querySelector('#threshold'); el.value = '5'; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
 await waitFor(`document.querySelector('#verdict-label').textContent === '幻影骑士团 超量龙'`, 'label back at 5');

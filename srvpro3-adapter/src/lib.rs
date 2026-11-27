@@ -17,6 +17,13 @@ struct Candidate {
     cards: u32,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct CardMeta {
+    ctype: u32,
+    race: u32,
+    attribute: u32,
+}
+
 fn map_name(code: u16) -> Option<&'static str> {
     setnames::SETNAMES
         .binary_search_by_key(&code, |(key, _)| *key)
@@ -90,6 +97,7 @@ fn classify(text: &str) -> String {
     };
 
     let mut usage: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut meta: BTreeMap<u32, CardMeta> = BTreeMap::new();
     let mut raw: BTreeMap<String, Candidate> = BTreeMap::new();
 
     for section in ["main", "extra", "side"] {
@@ -108,6 +116,20 @@ fn classify(text: &str) -> String {
                 _ => continue,
             };
             *usage.entry(code).or_insert(0) += 1;
+            meta.entry(code).or_insert(CardMeta {
+                ctype: lookup(fields, "card_type")
+                    .and_then(Json::number)
+                    .unwrap_or(0)
+                    .max(0) as u32,
+                race: lookup(fields, "race")
+                    .and_then(Json::number)
+                    .unwrap_or(0)
+                    .max(0) as u32,
+                attribute: lookup(fields, "attribute")
+                    .and_then(Json::number)
+                    .unwrap_or(0)
+                    .max(0) as u32,
+            });
             let mut names: Vec<String> = Vec::new();
             if let Some(setcodes) = lookup(fields, "setcode").and_then(Json::array) {
                 for value in setcodes {
@@ -165,9 +187,9 @@ fn classify(text: &str) -> String {
     // engine into a "series" (the same rule as the main classifier's cards
     // metric).  Copies only break ties.
     candidates.sort_by(|a, b| {
-        b.cards
-            .cmp(&a.cards)
-            .then_with(|| b.copies.cmp(&a.copies))
+        b.copies
+            .cmp(&a.copies)
+            .then_with(|| b.cards.cmp(&a.cards))
             .then_with(|| b.name.chars().count().cmp(&a.name.chars().count()))
             .then_with(|| a.name.cmp(&b.name))
     });
@@ -183,11 +205,22 @@ fn classify(text: &str) -> String {
         winners.push(candidate);
     }
 
-    if winners.is_empty() {
+    let mut selected: Vec<Candidate> = winners.iter().take(2).cloned().collect();
+    let covered: BTreeSet<u32> = winners
+        .iter()
+        .flat_map(|item| item.members.iter().copied())
+        .collect();
+    if selected.len() < 2 {
+        if let Some(uniform) = detect_uniform(&usage, &meta, &covered, THRESHOLD as usize) {
+            selected.push(uniform);
+        }
+    }
+
+    if selected.is_empty() {
         return output_json("unclassified", "未分类");
     }
 
-    let label = winners
+    let label = selected
         .iter()
         .map(|item| item.name.as_str())
         .collect::<Vec<_>>()
@@ -204,6 +237,147 @@ fn classify(text: &str) -> String {
         id = "unclassified".to_string();
     }
     output_json(&id, &name)
+}
+
+fn detect_uniform(
+    usage: &BTreeMap<u32, u32>,
+    meta: &BTreeMap<u32, CardMeta>,
+    covered: &BTreeSet<u32>,
+    threshold: usize,
+) -> Option<Candidate> {
+    let mut races: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut attrs: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut combos: BTreeMap<(u32, u32), BTreeSet<u32>> = BTreeMap::new();
+
+    for (id, _) in usage.iter() {
+        if covered.contains(id) {
+            continue;
+        }
+        let Some(card) = meta.get(id) else {
+            continue;
+        };
+        if card.ctype & 0x1 == 0 {
+            continue;
+        }
+        if race_label(card.race).is_none() || attribute_label(card.attribute).is_none() {
+            continue;
+        }
+        races.entry(card.race).or_default().insert(*id);
+        attrs.entry(card.attribute).or_default().insert(*id);
+        combos
+            .entry((card.race, card.attribute))
+            .or_default()
+            .insert(*id);
+    }
+
+    let weight = |members: &BTreeSet<u32>| -> (usize, u32) {
+        (
+            members.len(),
+            members
+                .iter()
+                .map(|id| usage.get(id).copied().unwrap_or(0))
+                .sum(),
+        )
+    };
+
+    let best_combo = combos
+        .iter()
+        .filter(|(_, members)| members.len() >= threshold)
+        .max_by_key(|(_, members)| weight(members));
+    if let Some(((race, attribute), members)) = best_combo {
+        let attribute_name = attribute_label(*attribute).unwrap_or("");
+        let race_name = race_label(*race).unwrap_or("");
+        let name = if attribute_name == race_name {
+            format!("{}族均", race_name)
+        } else {
+            format!("{}{}均", attribute_name, race_name)
+        };
+        let (_, copies) = weight(members);
+        return Some(Candidate {
+            name,
+            members: members.clone(),
+            copies,
+            cards: members.len() as u32,
+        });
+    }
+
+    let best_race = races
+        .iter()
+        .filter(|(_, members)| members.len() >= threshold)
+        .max_by_key(|(_, members)| weight(members));
+    let best_attr = attrs
+        .iter()
+        .filter(|(_, members)| members.len() >= threshold)
+        .max_by_key(|(_, members)| weight(members));
+
+    let pick_race = match (best_race, best_attr) {
+        (Some((_, rm)), Some((_, am))) => weight(rm) >= weight(am),
+        (Some(_), None) => true,
+        _ => false,
+    };
+    if pick_race {
+        let (race, members) = best_race?;
+        let (_, copies) = weight(members);
+        return Some(Candidate {
+            name: format!("{}族均", race_label(*race)?),
+            members: members.clone(),
+            copies,
+            cards: members.len() as u32,
+        });
+    }
+    let (attribute, members) = best_attr?;
+    let (_, copies) = weight(members);
+    Some(Candidate {
+        name: format!("{}属性均", attribute_label(*attribute)?),
+        members: members.clone(),
+        copies,
+        cards: members.len() as u32,
+    })
+}
+
+fn attribute_label(value: u32) -> Option<&'static str> {
+    match value {
+        0x01 => Some("地"),
+        0x02 => Some("水"),
+        0x04 => Some("炎"),
+        0x08 => Some("风"),
+        0x10 => Some("光"),
+        0x20 => Some("暗"),
+        0x40 => Some("神"),
+        _ => None,
+    }
+}
+
+fn race_label(value: u32) -> Option<&'static str> {
+    match value {
+        0x1 => Some("战士"),
+        0x2 => Some("魔法师"),
+        0x4 => Some("天使"),
+        0x8 => Some("恶魔"),
+        0x10 => Some("不死"),
+        0x20 => Some("机械"),
+        0x40 => Some("水"),
+        0x80 => Some("炎"),
+        0x100 => Some("岩石"),
+        0x200 => Some("鸟兽"),
+        0x400 => Some("植物"),
+        0x800 => Some("昆虫"),
+        0x1000 => Some("雷"),
+        0x2000 => Some("龙"),
+        0x4000 => Some("兽"),
+        0x8000 => Some("兽战士"),
+        0x10000 => Some("恐龙"),
+        0x20000 => Some("鱼"),
+        0x40000 => Some("海龙"),
+        0x80000 => Some("爬虫类"),
+        0x100000 => Some("念动力"),
+        0x200000 => Some("幻神兽"),
+        0x400000 => Some("创造神"),
+        0x800000 => Some("幻龙"),
+        0x1000000 => Some("电子界"),
+        0x2000000 => Some("幻想魔"),
+        _ => None,
+    }
 }
 
 fn output_json(id: &str, name: &str) -> String {

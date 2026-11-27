@@ -18,14 +18,14 @@ function classify(payload) {
   return JSON.parse(output);
 }
 
-const card = (code, setcode) => ({
+const card = (code, setcode, attribute = 1, race = 1) => ({
   code,
   alias: 0,
   setcode: [setcode, 0, 0, 0],
   card_type: 1,
   level: 4,
-  attribute: 1,
-  race: 1,
+  attribute,
+  race,
   attack: 1000,
   defense: 1000,
   lscale: 0,
@@ -42,3 +42,13 @@ main.push({ code: 9999, missing: true });
 
 console.log(classify({ main, extra: [], side: [] }));
 console.log(classify({ main: [card(1, 0x0183)], extra: [], side: [] }));
+
+const uniform = [];
+for (let i = 1; i <= 5; i++) uniform.push(card(3000 + i, 0, 0x20, 0x2000));
+console.log(classify({ main: uniform, extra: [], side: [] }));
+
+const mixed = [];
+for (let i = 1; i <= 5; i++) mixed.push(card(4000 + i, 0x10db));
+for (let i = 1; i <= 5; i++) mixed.push(card(5000 + i, 0, 0x20, 0x2000));
+for (let i = 1; i <= 5; i++) mixed.push(card(6000 + i, 0, 0x10, 0x2000));
+console.log(classify({ main: mixed, extra: [], side: [] }));

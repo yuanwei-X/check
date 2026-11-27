@@ -1,18 +1,19 @@
 //! YGO .ydk deck-type classifier.
 //!
 //! The classification is based only on the cards in the deck, never on the
-//! .ydk file name. A series (archetype / named card) qualifies when at least
-//! `threshold` cards from it appear in the deck. Qualifying series are then
-//! combined unless their names have a parent/child (subfield) relationship;
-//! in that case only the larger one is kept.
+//! .ydk file name. A named series qualifies when at least `threshold`
+//! different cards from it appear in the deck. At most the two heaviest named
+//! series are kept in the label. If fewer than two named series are selected,
+//! the remaining monsters can contribute one race/attribute uniform group
+//! (for example `暗龙均`).
 //!
 //! This crate has no dependencies on purpose: it must compile for
 //! wasm32-unknown-unknown without a native linker or a proc-macro host.
 //!
 //! Input is a tab-separated, line-oriented payload assembled by the server:
-//!   T\t<threshold>\t<copies|cards>
+//!   T\t<threshold>\t<cards>
 //!   S\t<setcode>\t<base64 name>
-//!   C\t<id>\t<base64 name>\t<base64 desc>\t<setcode,setcode>\t<type>
+//!   C\t<id>\t<base64 name>\t<base64 desc>\t<setcode,setcode>\t<type>\t<race>\t<attribute>
 //!   D\t<base64 id>\t<base64 name>\t<main ids>\t<extra ids>\t<side ids>
 //!
 //! Output is JSON. The exported ABI is:
@@ -35,6 +36,15 @@ struct Card {
     name: String,
     desc: String,
     setcodes: Vec<u16>,
+    ctype: u32,
+    race: u32,
+    attribute: u32,
+}
+
+impl Card {
+    fn is_monster(&self) -> bool {
+        self.ctype & 0x1 != 0
+    }
 }
 
 #[derive(Clone, Default)]
@@ -46,56 +56,59 @@ struct Deck {
     side: Vec<u32>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Metric {
-    Copies,
-    Cards,
-}
-
-impl Metric {
-    fn parse(value: &str) -> Self {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "cards" | "card" | "kinds" => Metric::Cards,
-            _ => Metric::Copies,
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Metric::Copies => "copies",
-            Metric::Cards => "cards",
-        }
-    }
-}
-
 #[derive(Clone)]
 struct Candidate {
     name: String,
+    kind: &'static str,
     members: BTreeSet<u32>,
     explicit: BTreeSet<u32>,
     mention: BTreeSet<u32>,
     copies: u32,
     qualified: bool,
     winner: bool,
+    selected: bool,
     dropped_by: Option<String>,
+    race: u32,
+    attribute: u32,
 }
 
 impl Candidate {
     fn new(name: &str) -> Self {
         Candidate {
             name: name.to_string(),
+            kind: "named",
             members: BTreeSet::new(),
             explicit: BTreeSet::new(),
             mention: BTreeSet::new(),
             copies: 0,
             qualified: false,
             winner: false,
+            selected: false,
             dropped_by: None,
+            race: 0,
+            attribute: 0,
         }
     }
 
     fn cards(&self) -> usize {
         self.members.len()
+    }
+
+    fn uniform(name: &str, members: BTreeSet<u32>, copies: u32, race: u32, attribute: u32) -> Self {
+        Candidate {
+            name: name.to_string(),
+            kind: "uniform",
+            members,
+            explicit: BTreeSet::new(),
+            mention: BTreeSet::new(),
+            copies,
+            qualified: true,
+            winner: true,
+            selected: true,
+            dropped_by: None,
+            race,
+            attribute,
+        }
     }
 }
 
@@ -146,7 +159,6 @@ pub extern "C" fn result_len() -> usize {
 
 fn run(input: &str) -> String {
     let mut threshold: usize = 5;
-    let mut metric = Metric::Copies;
     let mut setnames: BTreeMap<u16, String> = BTreeMap::new();
     let mut cards: BTreeMap<u32, Card> = BTreeMap::new();
     let mut decks: Vec<Deck> = Vec::new();
@@ -166,9 +178,9 @@ fn run(input: &str) -> String {
                 if let Some(v) = it.next() {
                     threshold = v.trim().parse::<usize>().unwrap_or(5);
                 }
-                if let Some(v) = it.next() {
-                    metric = Metric::parse(v);
-                }
+                // The second field is kept for wire compatibility, but the
+                // classifier always counts different cards ("种").
+                let _metric = it.next();
             }
             "S" => {
                 let code = it
@@ -188,7 +200,18 @@ fn run(input: &str) -> String {
                 let name = b64_decode(it.next().unwrap_or(""));
                 let desc = b64_decode(it.next().unwrap_or(""));
                 let setcodes = it.next().map(parse_setcodes).unwrap_or_default();
-                let _ctype = it.next().unwrap_or("0");
+                let ctype = it
+                    .next()
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+                    .unwrap_or(0);
+                let race = it
+                    .next()
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+                    .unwrap_or(0);
+                let attribute = it
+                    .next()
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+                    .unwrap_or(0);
                 if id != 0 {
                     cards.insert(
                         id,
@@ -196,6 +219,9 @@ fn run(input: &str) -> String {
                             name,
                             desc,
                             setcodes,
+                            ctype,
+                            race,
+                            attribute,
                         },
                     );
                 }
@@ -225,9 +251,7 @@ fn run(input: &str) -> String {
     let mut out = String::new();
     out.push_str("{\"ok\":true,\"threshold\":");
     out.push_str(&threshold.to_string());
-    out.push_str(",\"metric\":");
-    json_str(&mut out, metric.as_str());
-    out.push_str(",\"decks\":[");
+    out.push_str(",\"metric\":\"cards\",\"decks\":[");
 
     let mut summary: BTreeMap<String, usize> = BTreeMap::new();
 
@@ -235,7 +259,7 @@ fn run(input: &str) -> String {
         if di > 0 {
             out.push(',');
         }
-        let (deck_json, label) = classify_deck(deck, &cards, &setnames, threshold, metric);
+        let (deck_json, label) = classify_deck(deck, &cards, &setnames, threshold);
         *summary.entry(label).or_insert(0) += 1;
         out.push_str(&deck_json);
     }
@@ -262,7 +286,6 @@ fn classify_deck(
     cards: &BTreeMap<u32, Card>,
     setnames: &BTreeMap<u16, String>,
     threshold: usize,
-    metric: Metric,
 ) -> (String, String) {
     let mut usage: BTreeMap<u32, u32> = BTreeMap::new();
     for id in deck.main.iter().chain(deck.extra.iter()).chain(deck.side.iter()) {
@@ -318,14 +341,37 @@ fn classify_deck(
             .iter()
             .map(|id| usage.get(id).copied().unwrap_or(0))
             .sum();
-        c.qualified = match metric {
-            Metric::Copies => c.copies as usize >= threshold,
-            Metric::Cards => c.cards() >= threshold,
-        };
+        // The user-facing rule counts different cards, not duplicate copies.
+        c.qualified = c.cards() >= threshold;
     }
 
-    let winners = select_winners(&mut list, metric);
-    let winner_names: Vec<String> = winners.iter().map(|&i| list[i].name.clone()).collect();
+    let winners = select_winners(&mut list);
+
+    // Only the two heaviest named series are part of the label. All named
+    // winners still take part in card attribution, so a third series can be
+    // inspected without appearing in the deck type.
+    let mut selected: Vec<usize> = winners.iter().take(2).copied().collect();
+    for &idx in winners.iter() {
+        list[idx].selected = selected.contains(&idx);
+    }
+
+    // A uniform group is only considered when there is still room for a
+    // second label and only from monsters outside every named winner.
+    let qualified_named = winners.len();
+    if selected.len() < 2 {
+        let covered: BTreeSet<u32> = winners
+            .iter()
+            .flat_map(|&idx| list[idx].members.iter().copied())
+            .collect();
+        if let Some(uniform) = detect_uniform(&usage, cards, &covered, threshold) {
+            let idx = list.len();
+            list.push(uniform);
+            selected.push(idx);
+        }
+    }
+    let qualified_series = qualified_named + if selected.len() > qualified_named { 1 } else { 0 };
+
+    let winner_names: Vec<String> = selected.iter().map(|&i| list[i].name.clone()).collect();
 
     let label = if winner_names.is_empty() {
         "未分类".to_string()
@@ -345,12 +391,13 @@ fn classify_deck(
     let mut assignment_name: BTreeMap<u32, String> = BTreeMap::new();
     for (cid, _) in usage.iter() {
         let mut best: Option<usize> = None;
-        let mut best_score: (u8, u8, u8, u32, usize) = (0, 0, 0, 0, 0);
+        let mut best_score: (u8, u8, u8, u8, u32, usize) = (0, 0, 0, 0, 0, 0);
         for (i, c) in list.iter().enumerate() {
             if !c.members.contains(cid) {
                 continue;
             }
             let score = (
+                c.selected as u8,
                 c.winner as u8,
                 c.qualified as u8,
                 c.explicit.contains(cid) as u8,
@@ -368,7 +415,7 @@ fn classify_deck(
     }
 
     let mut series: Vec<&Candidate> = list.iter().collect();
-    series.sort_by(|a, b| series_order(a, b, metric));
+    series.sort_by(|a, b| series_order(a, b));
 
     let mut out = String::new();
     out.push_str("{\"id\":");
@@ -386,7 +433,9 @@ fn classify_deck(
     out.push_str(",\"total_cards\":");
     out.push_str(&total_cards.to_string());
     out.push_str(",\"qualified_series\":");
-    out.push_str(&winners.len().to_string());
+    out.push_str(&qualified_series.to_string());
+    out.push_str(",\"selected_series\":");
+    out.push_str(&selected.len().to_string());
     out.push_str(",\"combined\":[");
     for (i, name) in winner_names.iter().enumerate() {
         if i > 0 {
@@ -401,6 +450,8 @@ fn classify_deck(
         }
         out.push_str("{\"name\":");
         json_str(&mut out, &s.name);
+        out.push_str(",\"kind\":");
+        json_str(&mut out, s.kind);
         out.push_str(",\"cards\":");
         out.push_str(&s.cards().to_string());
         out.push_str(",\"copies\":");
@@ -409,25 +460,35 @@ fn classify_deck(
         out.push_str(if s.qualified { "true" } else { "false" });
         out.push_str(",\"winner\":");
         out.push_str(if s.winner { "true" } else { "false" });
+        out.push_str(",\"selected\":");
+        out.push_str(if s.selected { "true" } else { "false" });
+        out.push_str(",\"race\":");
+        out.push_str(&s.race.to_string());
+        out.push_str(",\"attribute\":");
+        out.push_str(&s.attribute.to_string());
         out.push_str(",\"dropped_by\":");
         match &s.dropped_by {
             Some(name) => json_str(&mut out, name),
             None => out.push_str("null"),
         }
         out.push_str(",\"sources\":[");
-        let mut src_i = 0;
-        if !s.explicit.is_empty() {
-            if src_i > 0 {
-                out.push(',');
+        if s.kind == "uniform" {
+            json_str(&mut out, "attribute_race");
+        } else {
+            let mut src_i = 0;
+            if !s.explicit.is_empty() {
+                if src_i > 0 {
+                    out.push(',');
+                }
+                json_str(&mut out, "setcode");
+                src_i += 1;
             }
-            json_str(&mut out, "setcode");
-            src_i += 1;
-        }
-        if !s.mention.is_empty() {
-            if src_i > 0 {
-                out.push(',');
+            if !s.mention.is_empty() {
+                if src_i > 0 {
+                    out.push(',');
+                }
+                json_str(&mut out, "mention");
             }
-            json_str(&mut out, "mention");
         }
         out.push_str("],\"explicit_cards\":");
         out.push_str(&s.explicit.len().to_string());
@@ -479,7 +540,7 @@ fn classify_deck(
 
 /// Keep only one member of each parent/child cluster. A larger card count wins;
 /// equal counts prefer the longer (more specific) name, then the lexical name.
-fn select_winners(list: &mut [Candidate], metric: Metric) -> Vec<usize> {
+fn select_winners(list: &mut [Candidate]) -> Vec<usize> {
     let n = list.len();
     if n == 0 {
         return Vec::new();
@@ -513,7 +574,7 @@ fn select_winners(list: &mut [Candidate], metric: Metric) -> Vec<usize> {
         let best = members
             .iter()
             .copied()
-            .max_by(|&a, &b| better(&list[a], &list[b], metric))
+            .max_by(|&a, &b| better(&list[a], &list[b]))
             .unwrap();
         let best_name = list[best].name.clone();
         for idx in members {
@@ -525,7 +586,7 @@ fn select_winners(list: &mut [Candidate], metric: Metric) -> Vec<usize> {
         winners.push(best);
     }
 
-    winners.sort_by(|&a, &b| better(&list[a], &list[b], metric).reverse());
+    winners.sort_by(|&a, &b| better(&list[a], &list[b]).reverse());
     winners
 }
 
@@ -551,25 +612,186 @@ fn union(parent: &mut [usize], a: usize, b: usize) {
     }
 }
 
-fn rank(c: &Candidate, metric: Metric) -> (u32, usize) {
-    match metric {
-        Metric::Copies => (c.copies, c.cards()),
-        Metric::Cards => (c.cards() as u32, c.copies as usize),
-    }
+fn rank(c: &Candidate) -> (u32, usize) {
+    (c.copies, c.cards())
 }
 
-fn better(a: &Candidate, b: &Candidate, metric: Metric) -> Ordering {
-    rank(a, metric)
-        .cmp(&rank(b, metric))
+fn better(a: &Candidate, b: &Candidate) -> Ordering {
+    rank(a)
+        .cmp(&rank(b))
         .then_with(|| a.name.chars().count().cmp(&b.name.chars().count()))
         .then_with(|| b.name.cmp(&a.name))
 }
 
-fn series_order(a: &Candidate, b: &Candidate, metric: Metric) -> Ordering {
-    b.qualified
-        .cmp(&a.qualified)
+fn series_order(a: &Candidate, b: &Candidate) -> Ordering {
+    b.selected
+        .cmp(&a.selected)
         .then_with(|| b.winner.cmp(&a.winner))
-        .then_with(|| better(a, b, metric).reverse())
+        .then_with(|| b.qualified.cmp(&a.qualified))
+        .then_with(|| better(a, b).reverse())
+}
+
+fn group_rank(members: &BTreeSet<u32>, usage: &BTreeMap<u32, u32>) -> (usize, u32) {
+    let copies = members
+        .iter()
+        .map(|id| usage.get(id).copied().unwrap_or(0))
+        .sum();
+    (members.len(), copies)
+}
+
+fn as_uniform(
+    name: String,
+    members: BTreeSet<u32>,
+    usage: &BTreeMap<u32, u32>,
+    race: u32,
+    attribute: u32,
+) -> Candidate {
+    let copies = members
+        .iter()
+        .map(|id| usage.get(id).copied().unwrap_or(0))
+        .sum();
+    Candidate::uniform(&name, members, copies, race, attribute)
+}
+
+fn detect_uniform(
+    usage: &BTreeMap<u32, u32>,
+    cards: &BTreeMap<u32, Card>,
+    covered: &BTreeSet<u32>,
+    threshold: usize,
+) -> Option<Candidate> {
+    let mut races: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut attrs: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut combos: BTreeMap<(u32, u32), BTreeSet<u32>> = BTreeMap::new();
+
+    for (id, _) in usage.iter() {
+        if covered.contains(id) {
+            continue;
+        }
+        let card = match cards.get(id) {
+            Some(card) => card,
+            None => continue,
+        };
+        if !card.is_monster() || card.race == 0 || card.attribute == 0 {
+            continue;
+        }
+        if race_label(card.race).is_none() || attribute_label(card.attribute).is_none() {
+            continue;
+        }
+        races.entry(card.race).or_default().insert(*id);
+        attrs.entry(card.attribute).or_default().insert(*id);
+        combos
+            .entry((card.race, card.attribute))
+            .or_default()
+            .insert(*id);
+    }
+
+    let best_combo = combos
+        .iter()
+        .filter(|(_, members)| members.len() >= threshold)
+        .max_by(|(_, a), (_, b)| group_rank(a, usage).cmp(&group_rank(b, usage)));
+
+    if let Some((&(race, attribute), members)) = best_combo {
+        let attribute_name = attribute_label(attribute).unwrap_or("");
+        let race_name = race_label(race).unwrap_or("");
+        let name = if attribute_name == race_name {
+            format!("{}族均", race_name)
+        } else {
+            format!("{}{}均", attribute_name, race_name)
+        };
+        return Some(as_uniform(
+            name,
+            members.clone(),
+            usage,
+            race,
+            attribute,
+        ));
+    }
+
+    let best_race = races
+        .iter()
+        .filter(|(_, members)| members.len() >= threshold)
+        .max_by(|(_, a), (_, b)| group_rank(a, usage).cmp(&group_rank(b, usage)));
+    let best_attr = attrs
+        .iter()
+        .filter(|(_, members)| members.len() >= threshold)
+        .max_by(|(_, a), (_, b)| group_rank(a, usage).cmp(&group_rank(b, usage)));
+
+    let pick = match (best_race, best_attr) {
+        (Some((race, race_members)), Some((attribute, attr_members))) => {
+            if group_rank(race_members, usage) >= group_rank(attr_members, usage) {
+                Some((true, *race, race_members.clone()))
+            } else {
+                Some((false, *attribute, attr_members.clone()))
+            }
+        }
+        (Some((race, members)), None) => Some((true, *race, members.clone())),
+        (None, Some((attribute, members))) => Some((false, *attribute, members.clone())),
+        (None, None) => None,
+    };
+
+    let (is_race, key, members) = pick?;
+    if is_race {
+        Some(as_uniform(
+            format!("{}族均", race_label(key)?),
+            members,
+            usage,
+            key,
+            0,
+        ))
+    } else {
+        Some(as_uniform(
+            format!("{}属性均", attribute_label(key)?),
+            members,
+            usage,
+            0,
+            key,
+        ))
+    }
+}
+
+fn attribute_label(value: u32) -> Option<&'static str> {
+    match value {
+        0x01 => Some("地"),
+        0x02 => Some("水"),
+        0x04 => Some("炎"),
+        0x08 => Some("风"),
+        0x10 => Some("光"),
+        0x20 => Some("暗"),
+        0x40 => Some("神"),
+        _ => None,
+    }
+}
+
+fn race_label(value: u32) -> Option<&'static str> {
+    match value {
+        0x1 => Some("战士"),
+        0x2 => Some("魔法师"),
+        0x4 => Some("天使"),
+        0x8 => Some("恶魔"),
+        0x10 => Some("不死"),
+        0x20 => Some("机械"),
+        0x40 => Some("水"),
+        0x80 => Some("炎"),
+        0x100 => Some("岩石"),
+        0x200 => Some("鸟兽"),
+        0x400 => Some("植物"),
+        0x800 => Some("昆虫"),
+        0x1000 => Some("雷"),
+        0x2000 => Some("龙"),
+        0x4000 => Some("兽"),
+        0x8000 => Some("兽战士"),
+        0x10000 => Some("恐龙"),
+        0x20000 => Some("鱼"),
+        0x40000 => Some("海龙"),
+        0x80000 => Some("爬虫类"),
+        0x100000 => Some("念动力"),
+        0x200000 => Some("幻神兽"),
+        0x400000 => Some("创造神"),
+        0x800000 => Some("幻龙"),
+        0x1000000 => Some("电子界"),
+        0x2000000 => Some("幻想魔"),
+        _ => None,
+    }
 }
 
 fn is_subfield(a: &str, b: &str) -> bool {

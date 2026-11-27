@@ -2,7 +2,7 @@
 
 输入 YGOPro 的 `.ydk` 卡组文件，输出**这个卡组是什么卡组**。
 
-判定完全不读取 `.ydk` 文件名，只看卡组里用了哪些卡：卡片的 `setcode` 字段，以及效果文本中 `「…」` / `『…』` 提到的同名卡。达到阈值的系列会被提取；存在子字段关系时只保留数量更多的那个；两个及以上互不为子字段的系列用空格连接，例如 `幻影骑士团 超量龙`。
+判定完全不读取 `.ydk` 文件名，只看卡组里用了哪些卡：卡片的 `setcode` 字段，以及效果文本中 `「…」` / `『…』` 提到的同名卡。达到阈值的系列按**不同卡种数**提取；存在子字段关系时只保留数量更多的那个；合格系列按张数权重排序，只保留前两个名字，例如 `幻影骑士团 超量龙`。如果剩下的怪兽在种族或属性上够 5~10 种，会再补一个「龙族均」「暗属性均」或「暗龙均」。
 
 这个工具不再把单副卡组的卡片构成画成饼图。它的 `label` / `deck_type` 输出可以给以后的饼图生成器直接使用。
 
@@ -15,9 +15,11 @@
 - 系列来源双通道：
   - 卡片的 `setcode`（4 个打包的 16-bit 系列码，配合 `strings.conf`）；
   - 效果文本中 `「…」` / `『…』` 引用的同名卡。
-- 阈值 5–10，默认 5；计数口径可切换「张数」或「种类」。
+- 阈值 5–10，默认 5；按**不同卡种数**计数，重复投入的同名卡不重复计数。
 - 名称互相包含的系列视为子字段，做并查集聚类后只保留数量更多者；被合并的组会显示 `dropped_by` 证据。
-- 非子字段的合格系列全部进入组合，用空格连接；组合数量、每个系列的张数/种类、成员卡都会展示。
+- 合格系列按各系列在卡组中的**张数权重**排序；最多保留前两个名字，其余合格系列标记为「合格·未入选」。
+- 完成名字系列后，在未归入这些系列的剩余怪兽中判断种族/属性：同属性/同种族达到阈值输出 `X属性均` / `X族均`；同属性且同种族达到阈值优先合并为 `X龙均` 这类组合均系列，只在名字系列不足两个时补位。
+- 组合数量、每个系列的张数/种类/成员卡、均系列证据都会展示。
 - 系列证据可点击，筛选下方卡片；卡片可按卡名或密码搜索、展开效果文本。
 - 支持本地 `.ydk` 导入（不传服务器）、拖拽多文件、导出判定 JSON。
 - Rust 分类核心编译为 WASM，浏览器端运行；Python 服务端提供同一套规则，方便批量调用。
@@ -70,14 +72,13 @@ python server.py --host 0.0.0.0        # 局域网访问，注意无鉴权
 1. 统计每张卡的密码与使用张数（`.ydk` 中重复行即多张）。
 2. 用 `setcode` 的 4 个 16-bit 字段生成候选系列；用效果文本中的 `「…」`、`『…』` 引用生成提及候选。
 3. 同名候选按规范化名称合并（去空格、标点差异），并记录来源是 `setcode` 还是 `mention`。
-4. 候选至少包含 2 张不同卡；`qualified` 条件为：
-   - `metric=copies`：该系列成员的总张数 `>= threshold`；
-   - `metric=cards`：该系列成员的不同卡片数 `>= threshold`。
-5. 名称归一化后互相包含、且长度都至少为 2 的合格组，视为父子字段。用并查集聚类，每个聚类只保留排名最高者；排名先比计数，再比卡种数，最后比名称长度。被淘汰组记录 `dropped_by`，不进入组合。
-6. 剩余合格组全部是 winner；按计数排序后用空格连接为 `label`，`primary` 是第一个，`deck_type = label + "卡组"`。没有 winner 时为 `未分类`。
-7. 卡片归属评分依次为：winner、合格、显式 setcode、系列张数、名称长度；因此父系列会优先拿走同时属于父子字段的卡。
+4. 候选至少包含 2 张不同卡；`qualified` 条件为**该系列成员的不同卡片数 `>= threshold`**（默认 5，范围 5–10）。重复投入不增加卡种数。
+5. 名称归一化后互相包含、且长度都至少为 2 的合格组，视为父子字段。用并查集聚类，每个聚类只保留排名最高者；排名先比张数，再比卡种数，最后比名称长度。被淘汰组记录 `dropped_by`，不进入组合。
+6. winner 按张数权重排序；取前两个为 `selected`，`label` 用空格连接这两个名字，`primary` 是第一个，`deck_type = label + "卡组"`。合格但未入选的系列保留在 `series` 中；没有 winner 时进入第 7 步。
+7. 均系列：取出未被任何 winner 成员覆盖的怪兽，按 `(race, attribute)`、`attribute`、`race` 分组。组合组达到阈值优先，名称为 `属性+种族+均`（如 `暗龙均`）；否则同属性/同种族达到阈值输出 `暗属性均` / `龙族均`。只在 `selected` 不足两个时补一个，且不会同时补单属性均和单种族均。
+8. 卡片归属评分依次为：selected、winner、合格、显式 setcode、系列张数、名称长度；因此父系列会优先拿走同时属于父子字段的卡。
 
-默认阈值 5，按张数计数。用户所说的「5~10 张」中的「超过」在这里按 `>= threshold` 处理；阈值滑块可调到 10。
+默认阈值 5，按不同卡种数计数；用户所说的「5~10 张」按「不同卡种数 `>= threshold`」处理，阈值滑块可调到 10。名字系列和均系列都没有时为「未分类」。
 
 ## HTTP API
 
@@ -97,18 +98,17 @@ python server.py --host 0.0.0.0        # 局域网访问，注意无鉴权
 ```json
 {
   "threshold": 5,
-  "metric": "copies",
   "decks": "all"
 }
 ```
 
-`decks` 可以是 `"all"`（默认）或卡组 id 数组。返回：
+`decks` 可以是 `"all"`（默认）或卡组 id 数组。`metric` 仍兼容接收，但固定为 `"cards"`（种类阈值）。返回：
 
 ```json
 {
   "ok": true,
   "threshold": 5,
-  "metric": "copies",
+  "metric": "cards",
   "decks": [
     {
       "id": "deck/PK.ydk",
@@ -119,6 +119,7 @@ python server.py --host 0.0.0.0        # 局域网访问，注意无鉴权
       "total_copies": 62,
       "total_cards": 43,
       "qualified_series": 2,
+      "selected_series": 2,
       "combined": ["幻影骑士团", "超量龙"],
       "series": [],
       "assignments": []
@@ -128,7 +129,7 @@ python server.py --host 0.0.0.0        # 局域网访问，注意无鉴权
 }
 ```
 
-`qualified_series` 是 winner 数量；`series` 会同时列出合格但被父子字段归并掉的组，带 `qualified/winner/dropped_by` 字段。
+`qualified_series` 是全部名字 winner 数量，加上真正补位的均系列；`selected_series` 是实际进入 `label` 的数量（最多 2）；`combined` 与 `selected_series` 对应。`series` 同时列出合格但被父子字段归并或未入选的组，带 `kind/selected/qualified/winner/dropped_by` 字段；`kind` 为 `named` 或 `uniform`。
 
 ## 重新编译 WASM
 
@@ -146,7 +147,7 @@ cargo build --manifest-path core\Cargo.toml --target wasm32-unknown-unknown --re
 copy core\target\wasm32-unknown-unknown\release\deck_pie_core.wasm web\card-pie-core.wasm
 ```
 
-`build.sh` 是 Linux/macOS 版本。当前产物约 115 KB。
+`build.sh` 是 Linux/macOS 版本。当前产物约 135 KB。
 
 WASM ABI：
 
@@ -161,13 +162,13 @@ result_len() -> len        结果长度
 输入是 UTF-8 TSV，每行一条记录：
 
 ```text
-T<TAB>阈值<TAB>copies|cards
+T<TAB>阈值<TAB>cards
 S<TAB>setcode<TAB>base64(系列名)
-C<TAB>密码<TAB>base64(卡名)<TAB>base64(效果文本)<TAB>setcode逗号分隔<TAB>type
+C<TAB>密码<TAB>base64(卡名)<TAB>base64(效果文本)<TAB>setcode逗号分隔<TAB>type<TAB>race<TAB>attribute
 D<TAB>base64(卡组id)<TAB>base64(卡组名)<TAB>main逗号分隔<TAB>extra逗号分隔<TAB>side逗号分隔
 ```
 
-输出 JSON 顶层为 `ok,threshold,metric,decks,summary`；每个 deck 包含 `label,deck_type,primary,total_copies,total_cards,qualified_series,combined,series,assignments`。不再有 `segments` / `other_*` 饼图字段。
+输出 JSON 顶层为 `ok,threshold,metric,decks,summary`；每个 deck 包含 `label,deck_type,primary,total_copies,total_cards,qualified_series,selected_series,combined,series,assignments`。`series` 额外带 `kind/selected/race/attribute`。不再有 `segments` / `other_*` 饼图字段。
 
 ## 目录结构
 
@@ -207,7 +208,7 @@ C:\Users\asus\.cargo\bin\cargo.exe build --target wasm32-unknown-unknown --relea
 Copy-Item target\wasm32-unknown-unknown\release\srvpro3_adapter.wasm .\srvpro3-adapter.wasm -Force
 ```
 
-srvpro3 只传卡号和 setcode，不传卡名/效果文本。适配器用 `gen_mentions.py` 从本地 cdb 预生成 `卡号 -> 「…」引用名` 表，再和 setcode 一起判定；因此妖崔这类“效果文本里记述某卡名”的 DIY 卡组也能识别。新增或改卡后需要重新生成并编译，详见 `srvpro3-adapter/README.md`。
+srvpro3 只传卡号和 setcode，不传卡名/效果文本。适配器用 `gen_mentions.py` 从本地 cdb 预生成 `卡号 -> 「…」引用名` 表，再和 setcode 一起判定；同样采用不同卡种数阈值、前二权重和种族/属性均判定，因此妖崔这类“效果文本里记述某卡名”的 DIY 卡组也能识别。新增或改卡后需要重新生成并编译，详见 `srvpro3-adapter/README.md`。
 
 ## 测试与验收
 
@@ -233,15 +234,16 @@ node compare_wasm.mjs
 ```text
 decks: 587
 WASM/Python mismatches: 0
-total_copies: 23,847
-total_cards: 20,523
-distinct labels: 335
-combined decks: 266
-unclassified: 224（大多数是 pack/ 下的卡包收录表，不是实际卡组）
+total_copies: 23,832
+total_cards: 20,511
+distinct labels: 355
+combined decks: 301
+decks with uniform series: 178
+unclassified: 122（大多数是 pack/ 下的卡包收录表，不是实际卡组）
 Python /api/classify(all): 约 0.4 秒
 ```
 
-`ui_test.mjs` 需要 Chrome 以 `--remote-debugging-port=9222` 启动，覆盖阈值切换、口径切换、系列筛选、卡片搜索/展开、本地导入、导出和卡组切换；本机 16 项检查全部通过。
+`ui_test.mjs` 需要 Chrome 以 `--remote-debugging-port=9222` 启动，覆盖阈值 5→10、系列筛选、卡片搜索/展开、本地导入、导出和卡组切换；本机 16 项检查全部通过。阈值升到 10 时 `deck/PK.ydk` 会从 `幻影骑士团 超量龙` 变成 `幻影骑士团 暗属性均`。
 
 ## 数据与限制
 

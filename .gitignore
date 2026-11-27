@@ -13,6 +13,7 @@ data/
 # Browser/test artifacts
 _chrome-prof/
 _chrome-debug/
+_chrome-*/
 _*.png
 _compare_report.json
 

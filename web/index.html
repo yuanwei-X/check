@@ -105,16 +105,15 @@
               <div class="control-block">
                 <span class="control-label">计数口径</span>
                 <div class="segmented" id="metric-toggle" role="group" aria-label="计数口径">
-                  <button class="active" data-metric="copies" type="button">张数</button>
-                  <button data-metric="cards" type="button">种类</button>
+                  <button class="active" data-metric="cards" type="button">种类</button>
                 </div>
               </div>
               <div class="control-block">
                 <div class="threshold">
-                  <label for="threshold">判定阈值 <b id="threshold-value">5</b> <span id="threshold-unit">张</span></label>
+                  <label for="threshold">判定阈值 <b id="threshold-value">5</b> <span id="threshold-unit">种</span></label>
                   <input id="threshold" type="range" min="5" max="10" step="1" value="5">
                 </div>
-                <p class="control-hint">同一系列达到该数量即视为合格系列；存在子字段关系时只保留数量更多的一个。</p>
+                <p class="control-hint">同一系列达到该数量（不同卡种）即视为合格；存在子字段关系时只保留数量更多的一个。</p>
               </div>
               <button id="reclassify-btn" class="btn btn-ghost btn-block" type="button">重新判定</button>
             </div>
@@ -139,12 +138,12 @@
             <div class="stat">
               <span class="stat-label">主判定系列</span>
               <strong id="stat-series">—</strong>
-              <small id="stat-series-note">达到当前阈值</small>
+              <small id="stat-series-note">保留权重前二</small>
             </div>
             <div class="stat">
               <span class="stat-label">主判定</span>
               <strong id="stat-primary" class="stat-deck-label">—</strong>
-              <small id="stat-primary-note">按数量排序</small>
+              <small id="stat-primary-note">按张数权重排序</small>
             </div>
           </div>
 
@@ -155,14 +154,15 @@
                   <h3>判定规则</h3>
                   <p class="panel-sub">基于卡片字段与效果文本的自动归类</p>
                 </div>
-                <span class="panel-hint">v2</span>
+                <span class="panel-hint">v3</span>
               </div>
               <ol class="rule-list">
                 <li><b>只看卡组内容</b><span>不读取 .ydk 文件名；卡组名仅用于显示。</span></li>
                 <li><b>系列来源</b><span>卡的 <code>setcode</code> 字段，或效果文本中「…」/『…』提到的同名卡。</span></li>
-                <li><b>达到阈值</b><span>同一系列达到阈值（5–10）即合格；按张数或种类计数。</span></li>
-                <li><b>子字段归并</b><span>名称互相包含的系列视为子字段，只保留数量更多的一个。</span></li>
-                <li><b>组合命名</b><span>其余合格系列用空格连接，例如「幻影骑士团 彼岸」。</span></li>
+                <li><b>达到阈值</b><span>同一系列达到 5–10 种不同卡即合格；重复投入的同名卡不重复计种。</span></li>
+                <li><b>子字段归并</b><span>名称互相包含的系列视为子字段，只保留张数权重更大的一个。</span></li>
+                <li><b>最多两个名字</b><span>合格系列按张数权重排序，只保留前二；其余省略，例如 B&gt;A&gt;C 输出「B A」。</span></li>
+                <li><b>种族 / 属性均</b><span>有名系列之外剩余的怪兽，同种族或同属性达到阈值时补一个「龙族均」「暗属性均」；同种族且同属性则合并为「暗龙均」。</span></li>
               </ol>
             </div>
 

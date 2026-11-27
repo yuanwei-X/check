@@ -361,14 +361,12 @@ def _is_subfield(a: str, b: str) -> bool:
     return na in nb or nb in na
 
 
-def _rank(c: dict, metric: str) -> tuple[int, int]:
-    if metric == 'cards':
-        return (len(c['members']), c['copies'])
+def _rank(c: dict) -> tuple[int, int]:
     return (c['copies'], len(c['members']))
 
 
-def _cmp_better(a: dict, b: dict, metric: str) -> int:
-    ra, rb = _rank(a, metric), _rank(b, metric)
+def _cmp_better(a: dict, b: dict) -> int:
+    ra, rb = _rank(a), _rank(b)
     if ra != rb:
         return -1 if ra > rb else 1
     la, lb = len(a['name']), len(b['name'])
@@ -379,12 +377,14 @@ def _cmp_better(a: dict, b: dict, metric: str) -> int:
     return 0
 
 
-def _cmp_series(a: dict, b: dict, metric: str) -> int:
-    if a['qualified'] != b['qualified']:
-        return -1 if a['qualified'] else 1
+def _cmp_series(a: dict, b: dict) -> int:
+    if a['selected'] != b['selected']:
+        return -1 if a['selected'] else 1
     if a['winner'] != b['winner']:
         return -1 if a['winner'] else 1
-    return _cmp_better(a, b, metric)
+    if a['qualified'] != b['qualified']:
+        return -1 if a['qualified'] else 1
+    return _cmp_better(a, b)
 
 
 def _find(parent: list[int], x: int) -> int:
@@ -405,7 +405,7 @@ def _union(parent: list[int], a: int, b: int) -> None:
         parent[rb] = ra
 
 
-def _select_winners(series: list[dict], metric: str) -> list[int]:
+def _select_winners(series: list[dict]) -> list[int]:
     from functools import cmp_to_key
 
     n = len(series)
@@ -426,7 +426,7 @@ def _select_winners(series: list[dict], metric: str) -> list[int]:
 
     winners: list[int] = []
     for members in clusters.values():
-        best = sorted(members, key=cmp_to_key(lambda a, b: _cmp_better(series[a], series[b], metric)))[0]
+        best = sorted(members, key=cmp_to_key(lambda a, b: _cmp_better(series[a], series[b])))[0]
         best_name = series[best]['name']
         for idx in members:
             if idx != best:
@@ -434,8 +434,127 @@ def _select_winners(series: list[dict], metric: str) -> list[int]:
         series[best]['winner'] = True
         winners.append(best)
 
-    winners.sort(key=cmp_to_key(lambda a, b: _cmp_better(series[a], series[b], metric)))
+    winners.sort(key=cmp_to_key(lambda a, b: _cmp_better(series[a], series[b])))
     return winners
+
+
+def _attribute_label(value: int) -> str | None:
+    return {
+        0x01: '地', 0x02: '水', 0x04: '炎', 0x08: '风',
+        0x10: '光', 0x20: '暗', 0x40: '神',
+    }.get(value)
+
+
+def _race_label(value: int) -> str | None:
+    return {
+        0x1: '战士', 0x2: '魔法师', 0x4: '天使', 0x8: '恶魔',
+        0x10: '不死', 0x20: '机械', 0x40: '水', 0x80: '炎',
+        0x100: '岩石', 0x200: '鸟兽', 0x400: '植物', 0x800: '昆虫',
+        0x1000: '雷', 0x2000: '龙', 0x4000: '兽', 0x8000: '兽战士',
+        0x10000: '恐龙', 0x20000: '鱼', 0x40000: '海龙',
+        0x80000: '爬虫类', 0x100000: '念动力', 0x200000: '幻神兽',
+        0x400000: '创造神', 0x800000: '幻龙', 0x1000000: '电子界',
+        0x2000000: '幻想魔',
+    }.get(value)
+
+
+def _group_rank(members: set[int], usage: dict[int, int]) -> tuple[int, int]:
+    return (len(members), sum(usage.get(cid, 0) for cid in members))
+
+
+def _detect_uniform(
+    usage: dict[int, int],
+    cards: dict[int, dict],
+    covered: set[int],
+    threshold: int,
+) -> dict | None:
+    """Find one race/attribute uniform group among unclassified monsters."""
+    races: dict[int, set[int]] = {}
+    attrs: dict[int, set[int]] = {}
+    combos: dict[tuple[int, int], set[int]] = {}
+    for cid in usage:
+        if cid in covered:
+            continue
+        card = cards.get(cid)
+        if not card or not (card['type'] & 0x1):
+            continue
+        race, attr = card['race'], card['attribute']
+        if not _race_label(race) or not _attribute_label(attr):
+            continue
+        races.setdefault(race, set()).add(cid)
+        attrs.setdefault(attr, set()).add(cid)
+        combos.setdefault((race, attr), set()).add(cid)
+
+    def best(groups: dict, minimum: int):
+        eligible = [
+            (key, members) for key, members in groups.items()
+            if len(members) >= minimum
+        ]
+        if not eligible:
+            return None
+        return max(eligible, key=lambda item: (_group_rank(item[1], usage), item[0]))
+
+    combo = best(combos, threshold)
+    if combo:
+        (race, attr), members = combo
+        attr_name = _attribute_label(attr) or ''
+        race_name = _race_label(race) or ''
+        name = f'{race_name}族均' if attr_name == race_name else f'{attr_name}{race_name}均'
+        return {
+            'name': name,
+            'kind': 'uniform',
+            'members': members,
+            'explicit': set(),
+            'mention': set(),
+            'copies': sum(usage.get(cid, 0) for cid in members),
+            'qualified': True,
+            'winner': True,
+            'selected': True,
+            'dropped_by': None,
+            'race': race,
+            'attribute': attr,
+        }
+
+    race_best = best(races, threshold)
+    attr_best = best(attrs, threshold)
+    if race_best and attr_best:
+        if _group_rank(race_best[1], usage) >= _group_rank(attr_best[1], usage):
+            attr_best = None
+        else:
+            race_best = None
+    if race_best:
+        race, members = race_best
+        return {
+            'name': f'{_race_label(race)}族均',
+            'kind': 'uniform',
+            'members': members,
+            'explicit': set(),
+            'mention': set(),
+            'copies': sum(usage.get(cid, 0) for cid in members),
+            'qualified': True,
+            'winner': True,
+            'selected': True,
+            'dropped_by': None,
+            'race': race,
+            'attribute': 0,
+        }
+    if attr_best:
+        attr, members = attr_best
+        return {
+            'name': f'{_attribute_label(attr)}属性均',
+            'kind': 'uniform',
+            'members': members,
+            'explicit': set(),
+            'mention': set(),
+            'copies': sum(usage.get(cid, 0) for cid in members),
+            'qualified': True,
+            'winner': True,
+            'selected': True,
+            'dropped_by': None,
+            'race': 0,
+            'attribute': attr,
+        }
+    return None
 
 
 def _card_name(cards: dict[int, dict], cid: int) -> str:
@@ -448,18 +567,19 @@ def classify_deck(
     cards: dict[int, dict],
     setnames: dict[int, str],
     threshold: int = 5,
-    metric: str = 'copies',
+    metric: str = 'cards',
 ) -> dict:
     """Classify one deck using only its card content.
 
-    `threshold` counts copies by default. A series needs at least two distinct
-    cards. Qualifying series with a parent/child name relation are collapsed to
-    the larger one; the remaining winners are joined to form the deck type.
+    The threshold counts different cards ("种"), not duplicate copies. At most
+    two named series are kept in the label, ordered by copy weight. When fewer
+    than two are selected, unclassified monsters can add one race/attribute
+    uniform group (for example `暗龙均`).
     """
     from functools import cmp_to_key
 
     threshold = max(1, int(threshold))
-    metric = 'cards' if metric == 'cards' else 'copies'
+    metric = 'cards'
 
     usage: dict[int, int] = {}
     for cid in deck['main'] + deck['extra'] + deck['side']:
@@ -478,13 +598,17 @@ def classify_deck(
             return
         c = candidates.setdefault(key, {
             'name': name,
+            'kind': 'named',
             'members': set(),
             'explicit': set(),
             'mention': set(),
             'copies': 0,
             'qualified': False,
             'winner': False,
+            'selected': False,
             'dropped_by': None,
+            'race': 0,
+            'attribute': 0,
         })
         c['members'].add(cid)
         c[source].add(cid)
@@ -504,12 +628,25 @@ def classify_deck(
     series = [c for c in candidates.values() if len(c['members']) >= 2]
     for c in series:
         c['copies'] = sum(usage.get(cid, 0) for cid in c['members'])
-        c['qualified'] = (
-            c['copies'] >= threshold if metric == 'copies' else len(c['members']) >= threshold
-        )
+        c['qualified'] = len(c['members']) >= threshold
 
-    winners = _select_winners(series, metric)
-    winner_names = [series[i]['name'] for i in winners]
+    winners = _select_winners(series)
+    selected = winners[:2]
+    for idx in winners:
+        series[idx]['selected'] = idx in selected
+
+    qualified_named = len(winners)
+    uniform_added = False
+    if len(selected) < 2:
+        covered = set().union(*(series[idx]['members'] for idx in winners)) if winners else set()
+        uniform = _detect_uniform(usage, cards, covered, threshold)
+        if uniform:
+            series.append(uniform)
+            selected.append(len(series) - 1)
+            uniform_added = True
+    qualified_series = qualified_named + (1 if uniform_added else 0)
+
+    winner_names = [series[i]['name'] for i in selected]
     label = ' '.join(winner_names) if winner_names else '未分类'
     primary = winner_names[0] if winner_names else '未分类'
     deck_type = '未分类' if not winner_names else f'{label}卡组'
@@ -517,11 +654,12 @@ def classify_deck(
     assignments: dict[int, str | None] = {}
     for cid in sorted(usage):
         best = None
-        best_score = (0, 0, 0, 0, 0)
+        best_score = (0, 0, 0, 0, 0, 0)
         for c in sorted(series, key=lambda item: item['name']):
             if cid not in c['members']:
                 continue
             score = (
+                1 if c['selected'] else 0,
                 1 if c['winner'] else 0,
                 1 if c['qualified'] else 0,
                 1 if cid in c['explicit'] else 0,
@@ -533,21 +671,26 @@ def classify_deck(
                 best_score = score
         assignments[cid] = best['name'] if best else None
 
-    series_sorted = sorted(series, key=cmp_to_key(lambda a, b: _cmp_series(a, b, metric)))
+    series_sorted = sorted(series, key=cmp_to_key(_cmp_series))
     series_json = []
     for c in series_sorted:
-        sources = []
-        if c['explicit']:
-            sources.append('setcode')
-        if c['mention']:
-            sources.append('mention')
+        sources = ['attribute_race'] if c['kind'] == 'uniform' else []
+        if c['kind'] != 'uniform':
+            if c['explicit']:
+                sources.append('setcode')
+            if c['mention']:
+                sources.append('mention')
         top = sorted(c['members'], key=lambda cid: (-usage.get(cid, 0), _card_name(cards, cid)))[:5]
         series_json.append({
             'name': c['name'],
+            'kind': c['kind'],
             'cards': len(c['members']),
             'copies': c['copies'],
             'qualified': c['qualified'],
             'winner': c['winner'],
+            'selected': c['selected'],
+            'race': c['race'],
+            'attribute': c['attribute'],
             'dropped_by': c['dropped_by'],
             'sources': sources,
             'explicit_cards': len(c['explicit']),
@@ -566,7 +709,8 @@ def classify_deck(
         'primary': primary,
         'total_copies': total_copies,
         'total_cards': total_cards,
-        'qualified_series': len(winners),
+        'qualified_series': qualified_series,
+        'selected_series': len(selected),
         'combined': winner_names,
         'series': series_json,
         'assignments': [
@@ -680,7 +824,7 @@ class Handler(SimpleHTTPRequestHandler):
         except (TypeError, ValueError):
             threshold = 5
         threshold = max(5, min(10, threshold))
-        metric = "cards" if payload.get("metric") == "cards" else "copies"
+        metric = "cards"
 
         raw = payload.get("decks", "all")
         if raw in (None, "all", "*"):
@@ -731,6 +875,8 @@ class Handler(SimpleHTTPRequestHandler):
                     "desc": card["desc"],
                     "setcodes": card["setcodes"],
                     "type": card["type"],
+                    "race": card["race"],
+                    "attribute": card["attribute"],
                 }
             )
         names = {str(code): self.setnames[code] for code in used_codes if code in self.setnames}

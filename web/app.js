@@ -18,7 +18,7 @@ const state = {
   setnames: {},
   missing: [],
   threshold: 5,
-  metric: 'copies',
+  metric: 'cards',
   source: 'all',
   search: '',
   cardFilter: 'all',
@@ -200,7 +200,7 @@ function runWasm(deck, cards, setnames, threshold, metric) {
     if (!card) continue;
     for (const code of card.setcodes || []) codes.add(code);
     lines.push(
-      `C\t${id}\t${b64(card.name)}\t${b64(card.desc)}\t${(card.setcodes || []).join(',')}\t${card.type || 0}`,
+      `C\t${id}\t${b64(card.name)}\t${b64(card.desc)}\t${(card.setcodes || []).join(',')}\t${card.type || 0}\t${card.race || 0}\t${card.attribute || 0}`,
     );
   }
   for (const code of [...codes].sort((a, b) => a - b)) {
@@ -367,23 +367,30 @@ function renderResult() {
   if (!result) return;
 
   const series = Array.isArray(result.series) ? result.series : [];
-  const winners = series.filter((item) => item.winner);
-  const qualified = series.filter((item) => item.qualified);
+  const byName = new Map(series.map((item) => [item.name, item]));
   const combined = Array.isArray(result.combined) ? result.combined : [];
+  let selected = combined.map((name) => byName.get(name)).filter(Boolean);
+  if (!selected.length) selected = series.filter((item) => item.selected || item.winner).slice(0, 2);
+  const qualified = series.filter((item) => item.qualified);
   const label = result.label || '未分类';
   const deckType = result.deck_type || (label === '未分类' ? '未分类' : `${label}卡组`);
 
   els.verdictLabel.textContent = label;
   els.verdictLabel.classList.toggle('long', label.length > 14);
   els.verdictType.textContent = deckType;
-  els.verdictNote.textContent = `仅依据卡片构成 · ${state.metric === 'cards' ? '按种类' : '按张数'}阈值 ${state.threshold}`;
+  els.verdictNote.textContent = `仅依据卡片构成 · 按种类阈值 ${state.threshold}`;
 
-  if (!winners.length) {
-    els.verdictDesc.textContent = `没有系列达到当前阈值（${state.threshold} ${state.metric === 'cards' ? '种' : '张'}），暂未判定为特定卡组。`;
+  if (!selected.length) {
+    els.verdictDesc.textContent = `没有系列达到当前阈值（${state.threshold} 种不同卡），暂未判定为特定卡组。`;
   } else if (combined.length > 1) {
-    els.verdictDesc.textContent = `有 ${qualified.length} 个系列达到阈值，其中 ${combined.length} 个互不为子字段，判定为组合卡组：${combined.join(' + ')}。`;
+    els.verdictDesc.textContent = `有 ${qualified.length} 个系列合格，按张数权重保留前二：${combined.join(' + ')}。`;
+  } else if (selected.every((item) => item.kind === 'uniform')) {
+    els.verdictDesc.textContent = `没有有名系列达到阈值，按剩余怪兽的种族/属性补判为「${label}」。`;
   } else {
-    els.verdictDesc.textContent = `有 ${qualified.length} 个系列达到阈值，按数量保留「${label}」作为主判定。`;
+    const omittedText = qualified.length > selected.length
+      ? ` 其余 ${qualified.length - selected.length} 个按权重省略。`
+      : '';
+    els.verdictDesc.textContent = `有 ${qualified.length} 个系列合格，主判定为「${label}」。${omittedText}`;
   }
 
   els.verdictTags.innerHTML = combined.length
@@ -395,10 +402,10 @@ function renderResult() {
         .join('')
     : '<span class="verdict-tag muted-tag">未分类</span>';
 
-  els.combinedBanner.classList.toggle('hidden', combined.length < 2);
-  if (combined.length >= 2) {
+  els.combinedBanner.classList.toggle('hidden', selected.length < 2);
+  if (selected.length >= 2) {
     els.combinedTitle.textContent = '组合卡组';
-    els.combinedText.textContent = `由 ${combined.length} 个非子字段系列组成：${combined.join(' + ')}`;
+    els.combinedText.textContent = `按张数权重保留前二：${combined.join(' + ')}，其余合格系列省略。`;
   }
 
   els.statCopies.textContent = num(result.total_copies);
@@ -406,21 +413,21 @@ function renderResult() {
   els.statMissing.textContent = state.missing.length
     ? `缺失 ${state.missing.length} 张卡`
     : '全部已识别';
-  els.statSeries.textContent = num(winners.length);
+  els.statSeries.textContent = num(selected.length);
   els.statSeriesNote.textContent = qualified.length
-    ? `${qualified.length} 个合格 · 含子字段归并`
+    ? `${qualified.length} 个合格 · 保留前二`
     : '没有合格系列';
-  els.statPrimary.textContent = result.primary || '未分类';
-  els.statPrimaryNote.textContent = combined.length > 1 ? '组合卡组的第一主系列' : '按数量排序';
+  els.statPrimary.textContent = result.primary || combined[0] || '未分类';
+  els.statPrimaryNote.textContent = selected.length > 1 ? '组合卡组的第一主系列' : '按张数权重排序';
 
-  els.winnersCount.textContent = `${winners.length} 个`;
-  els.winnersSub.textContent = winners.length
-    ? '合格系列按数量排序，点击查看卡片'
+  els.winnersCount.textContent = `${selected.length} 个`;
+  els.winnersSub.textContent = selected.length
+    ? '按张数权重保留前二，点击查看卡片'
     : '没有达到阈值的系列';
 
-  els.seriesCountLabel.textContent = `${series.length} 个候选 · ${qualified.length} 个合格`;
+  els.seriesCountLabel.textContent = `${series.length} 个候选 · ${qualified.length} 个合格 · 保留 ${selected.length}`;
 
-  renderWinners(winners, result);
+  renderWinners(selected, result);
   renderSeries(series);
   renderCards();
   updateFilterChip();
@@ -461,15 +468,20 @@ function renderSeries(series) {
   const maxCopies = Math.max(...series.map((item) => item.copies), 1);
   els.seriesList.innerHTML = series
     .map((item, index) => {
-      const status = item.winner
-        ? '<span class="tag tag-named">主判定</span>'
-        : item.qualified
-          ? '<span class="tag tag-warn">合格 · 已归并</span>'
-          : '<span class="tag tag-small">未达阈值</span>';
+      const status = item.selected
+        ? item.kind === 'uniform'
+          ? '<span class="tag tag-warn">均系列 · 补判</span>'
+          : '<span class="tag tag-named">主判定</span>'
+        : item.winner
+          ? '<span class="tag tag-warn">合格 · 未入选</span>'
+          : item.qualified
+            ? '<span class="tag tag-warn">合格 · 已归并</span>'
+            : '<span class="tag tag-small">未达阈值</span>';
       const width = Math.max(3, Math.round((item.copies / maxCopies) * 100));
       const sources = [];
       if (item.sources?.includes('setcode')) sources.push('字段');
       if (item.sources?.includes('mention')) sources.push('文本提及');
+      if (item.kind === 'uniform') sources.push('剩余怪兽种族/属性');
       const topCards = (item.top_cards || [])
         .map((card) => `${esc(card.name)}×${card.copies}`)
         .join('、');
@@ -477,7 +489,7 @@ function renderSeries(series) {
         ? `<span class="evidence-dropped">子字段归入「${esc(item.dropped_by)}」</span>`
         : '';
       const active = state.seriesFilter === item.name ? ' active' : '';
-      return `<button class="evidence-row${item.winner ? ' winner' : ''}${active}" type="button" data-series="${esc(item.name)}">
+      return `<button class="evidence-row${item.selected ? ' winner' : ''}${active}" type="button" data-series="${esc(item.name)}">
         <span class="evidence-top">
           <span class="evidence-name-line">
             <span class="evidence-rank">${String(index + 1).padStart(2, '0')}</span>

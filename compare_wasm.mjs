@@ -23,7 +23,7 @@ async function loadAllCards(decks) {
   return { cards: new Map(data.cards.map((c) => [String(c.id), c])), setnames: data.setnames || {} };
 }
 
-function runWasm(deck, cards, setnames, threshold = 5, metric = 'copies') {
+function runWasm(deck, cards, setnames, threshold = 5, metric = 'cards') {
   const used = new Set([...deck.main, ...deck.extra, ...deck.side].map(String));
   const codeSet = new Set();
   for (const id of used) {
@@ -38,7 +38,7 @@ function runWasm(deck, cards, setnames, threshold = 5, metric = 'copies') {
     const card = cards.get(id);
     if (!card) continue;
     lines.push(
-      `C\t${card.id}\t${b64(card.name)}\t${b64(card.desc || '')}\t${(card.setcodes || []).join(',')}\t${card.type}`,
+      `C\t${card.id}\t${b64(card.name)}\t${b64(card.desc || '')}\t${(card.setcodes || []).join(',')}\t${card.type}\t${card.race || 0}\t${card.attribute || 0}`,
     );
   }
   lines.push(
@@ -66,6 +66,7 @@ function compareDeck(wasm, py) {
   check('total_copies', wasm.total_copies, py.total_copies);
   check('total_cards', wasm.total_cards, py.total_cards);
   check('qualified_series', wasm.qualified_series, py.qualified_series);
+  check('selected_series', wasm.selected_series, py.selected_series);
   check('combined', JSON.stringify(wasm.combined), JSON.stringify(py.combined));
 
   const wm = new Map(wasm.series.map((s) => [s.name, s]));
@@ -77,7 +78,7 @@ function compareDeck(wasm, py) {
       issues.push(`series ${name}: presence wasm=${Boolean(w)} python=${Boolean(p)}`);
       continue;
     }
-    for (const key of ['cards', 'copies', 'qualified', 'winner', 'dropped_by']) {
+    for (const key of ['kind', 'cards', 'copies', 'qualified', 'selected', 'winner', 'dropped_by']) {
       check(`series ${name}.${key}`, w[key], p[key]);
     }
   }
@@ -95,7 +96,7 @@ const { cards, setnames } = await loadAllCards(decks);
 const pyPayload = await getJson('/api/classify', {
   method: 'POST',
   headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ threshold: 5, metric: 'copies', decks: 'all' }),
+  body: JSON.stringify({ threshold: 5, metric: 'cards', decks: 'all' }),
 });
 const pyById = new Map(pyPayload.decks.map((d) => [d.id, d]));
 let bad = 0;
